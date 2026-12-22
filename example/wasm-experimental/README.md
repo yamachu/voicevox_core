@@ -27,7 +27,7 @@ Core はメインモジュール（`-sMAIN_MODULE=2`）としてビルドしま�
 
 | 関数 | 結果 |
 | --- | --- |
-| `voicevox_wasm_load_onnxruntime(so_path)` | なし（`load-onnxruntime` 時のみ。`voicevox_wasm_initialize` より前に呼ぶ） |
+| `voicevox_wasm_load_onnxruntime(so_path)` | なし（`voicevox_wasm_initialize` より前に呼ぶ） |
 | `voicevox_wasm_initialize(dict_dir)` | なし |
 | `voicevox_wasm_load_voice_model(vvm_path)` | そのVVMのメタ情報 (JSON) |
 | `voicevox_wasm_metas()` | 読み込み済み全VVMのメタ情報 (JSON) |
@@ -93,7 +93,6 @@ export CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_RUSTFLAGS="\
 cargo +1.96.0 build \
   --package voicevox_core_wasm \
   --bin wasm_browser_api_example \
-  --features load-onnxruntime \
   --target wasm32-unknown-emscripten \
   --profile c-api
 ```

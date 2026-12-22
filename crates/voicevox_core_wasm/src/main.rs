@@ -32,7 +32,6 @@ static RESULT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 ///
 /// `path`はサイドモジュール(`.so`)を書き込んだEmscripten FS上のパス。
 /// [`voicevox_wasm_initialize`]より前に呼ぶ必要がある。読み込み済みの場合は何もしない。
-#[cfg(feature = "load-onnxruntime")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn voicevox_wasm_load_onnxruntime(path: *const c_char) -> i32 {
     run(|| {
@@ -233,14 +232,8 @@ fn ensure_wav(wav: &[u8]) -> anyhow::Result<()> {
 
 fn main() {}
 
-#[cfg(feature = "load-onnxruntime")]
 fn onnxruntime() -> anyhow::Result<&'static Onnxruntime> {
     Onnxruntime::get().context(
         "ONNX Runtimeが読み込まれていません。先に`voicevox_wasm_load_onnxruntime`を呼んでください",
     )
-}
-
-#[cfg(not(feature = "load-onnxruntime"))]
-fn onnxruntime() -> anyhow::Result<&'static Onnxruntime> {
-    Ok(Onnxruntime::init_once()?)
 }
