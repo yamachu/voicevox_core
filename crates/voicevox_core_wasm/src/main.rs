@@ -31,12 +31,21 @@ static RESULT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 /// ONNX Runtimeのサイドモジュールを`dlopen`で読み込む。
 ///
 /// `path`はサイドモジュール(`.so`)を書き込んだEmscripten FS上のパス。
+/// `cpu_num_threads`は推論に使うスレッド数で、`0`ならONNX Runtimeが自動で決める。
+/// ページが`crossOriginIsolated`でない場合や、スレッド無効のONNX Runtimeを使う場合は`1`を指定すること。
+///
 /// [`voicevox_wasm_initialize`]より前に呼ぶ必要がある。読み込み済みの場合は何もしない。
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn voicevox_wasm_load_onnxruntime(path: *const c_char) -> i32 {
+pub unsafe extern "C" fn voicevox_wasm_load_onnxruntime(
+    path: *const c_char,
+    cpu_num_threads: u16,
+) -> i32 {
     run(|| {
         let path = unsafe { to_str(path) }?;
-        Onnxruntime::load_once().filename(path).perform()?;
+        Onnxruntime::load_once()
+            .filename(path)
+            .cpu_num_threads(cpu_num_threads)
+            .perform()?;
         Ok(vec![])
     })
 }
@@ -53,7 +62,6 @@ pub unsafe extern "C" fn voicevox_wasm_initialize(open_jtalk_dict_dir: *const c_
             let synthesizer = Synthesizer::builder(onnxruntime()?)
                 .text_analyzer(OpenJtalk::new(dict_dir)?)
                 .acceleration_mode(AccelerationMode::Cpu)
-                .cpu_num_threads(1)
                 .build()?;
             let _ = SYNTHESIZER.set(synthesizer);
         }

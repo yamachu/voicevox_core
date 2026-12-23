@@ -15,6 +15,7 @@ Core はメインモジュール（`-sMAIN_MODULE=2`）としてビルドしま�
 | `worker.js` | (module Worker) ONNX Runtime・辞書・`sample.vvm` を Emscripten FS に書き込んで Core を初期化し、メッセージごとに AudioQuery 生成→合成 |
 | `wasm_browser_api_example.{js,wasm}` | ビルド成果物（手順 3 でコピー）。`createVoicevoxCore` を default export する ES module |
 | `libvoicevox_onnxruntime.so` | ONNX Runtime のサイドモジュール（手順 3 でコピー） |
+| `serve.py` | サンプルを配信する HTTP サーバー（手順 5） |
 | `sample.vvm` | 音声モデル（手順 4 で作成） |
 | `open_jtalk_dic_utf_8-1.11/` | Open JTalk 辞書（手順 4 で配置） |
 
@@ -27,7 +28,7 @@ Core はメインモジュール（`-sMAIN_MODULE=2`）としてビルドしま�
 
 | 関数 | 結果 |
 | --- | --- |
-| `voicevox_wasm_load_onnxruntime(so_path)` | なし（`voicevox_wasm_initialize` より前に呼ぶ） |
+| `voicevox_wasm_load_onnxruntime(so_path, cpu_num_threads)` | なし（`voicevox_wasm_initialize` より前に呼ぶ。`cpu_num_threads` は[スレッド対応版](#スレッド対応版)を参照） |
 | `voicevox_wasm_initialize(dict_dir)` | なし |
 | `voicevox_wasm_load_voice_model(vvm_path)` | そのVVMのメタ情報 (JSON) |
 | `voicevox_wasm_metas()` | 読み込み済み全VVMのメタ情報 (JSON) |
@@ -125,12 +126,69 @@ Worker は辞書の各ファイルを個別に `fetch` し、Emscripten FS の `
 Worker と `fetch` を使うため、`file://` ではなく HTTP サーバー経由で開きます。
 
 ```sh
-cd example/wasm-experimental
-python3 -m http.server 8000
+python3 example/wasm-experimental/serve.py --port 8000
 ```
 
-<http://localhost:8000/> を開くと辞書とモデルの読み込みが始まり、完了すると「合成」ボタンが押せるようになります。
+<http://127.0.0.1:8000/> を開くと辞書とモデルの読み込みが始まり、完了すると「合成」ボタンが押せるようになります。
 テキストと Style ID を指定して「合成」を押すと、完了後にプレイヤーが表示されます。
 ブラウザの自動再生制限でブロックされた場合は、再生ボタンを押してください。
 
 `body` の `data-status` 属性は `loading` → `ready` → (合成ごとに) `running` → `passed` / `failed` と変化するため、自動テストの判定に使えます。
+
+## スレッド対応版
+
+ONNX Runtime をスレッド対応（`--enable_wasm_threads`）でビルドした場合、推論を複数スレッドで実行できます。
+スレッド非対応版とは次の点が異なります。
+
+- Core もスレッド対応でビルドする必要があります。スレッド対応の有無が Core と ONNX Runtime で一致しないと、`voicevox_wasm_load_onnxruntime` が `LinkError: ... mismatch in shared state of memory` で失敗します。
+- Rust の標準ライブラリを atomics 有効で再ビルドする必要があるため、nightly ツールチェーンと `-Zbuild-std` が必要です。
+- Emscripten の ONNX Runtime はセッションごとのスレッドプールを使えないため、スレッド数は `Synthesizer` の `cpu_num_threads` ではなく `voicevox_wasm_load_onnxruntime` の `cpu_num_threads` で指定します。
+- 複数スレッドで動かすにはページが [`crossOriginIsolated`](https://developer.mozilla.org/docs/Web/API/Window/crossOriginIsolated) である（COOP/COEP ヘッダーが付与されている）必要があります。`crossOriginIsolated` でない場合でも、`cpu_num_threads` を `1` にすればスレッド対応版のまま動作します。`worker.js` は `crossOriginIsolated` を見てスレッド数を自動で決めます。
+
+### ビルド
+
+手順 2 の代わりに次を実行します。
+
+```sh
+rustup toolchain install nightly --profile minimal --component rust-src
+
+export CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_LINKER=emcc
+export CFLAGS_wasm32_unknown_emscripten="-fPIC -pthread"
+export CXXFLAGS_wasm32_unknown_emscripten="-fPIC -pthread"
+export CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_RUSTFLAGS="\
+  -C target-feature=+simd128,+atomics,+bulk-memory \
+  -C link-arg=-pthread \
+  -C link-arg=-sPTHREAD_POOL_SIZE=Module.pthreadPoolSize \
+  -C link-arg=-sMAIN_MODULE=2 \
+  -C link-arg=${ONNXRUNTIME_SIDE_MODULE} \
+  -C link-arg=-sAUTOLOAD_DYLIBS=0 \
+  -C link-arg=-sALLOW_MEMORY_GROWTH=1 \
+  -C link-arg=-sINITIAL_MEMORY=1073741824 \
+  -C link-arg=-sSTACK_SIZE=8388608 \
+  -C link-arg=-sMODULARIZE=1 \
+  -C link-arg=-sEXPORT_ES6=1 \
+  -C link-arg=-sEXPORT_NAME=createVoicevoxCore \
+  -C link-arg=-sENVIRONMENT=web,worker \
+  -C link-arg=-sEXPORTED_RUNTIME_METHODS=FS,HEAPU8,ccall \
+  -C link-arg=-sEXPORTED_FUNCTIONS=_main,_voicevox_wasm_load_onnxruntime,_voicevox_wasm_initialize,_voicevox_wasm_load_voice_model,_voicevox_wasm_metas,_voicevox_wasm_is_loaded_style,_voicevox_wasm_create_audio_query,_voicevox_wasm_create_accent_phrases,_voicevox_wasm_create_accent_phrases_from_kana,_voicevox_wasm_replace_mora_data,_voicevox_wasm_synthesis,_voicevox_wasm_tts,_voicevox_wasm_result_pointer,_voicevox_wasm_result_length"
+
+cargo +nightly build \
+  -Zbuild-std \
+  --package voicevox_core_wasm \
+  --bin wasm_browser_api_example \
+  --target wasm32-unknown-emscripten \
+  --profile c-api
+```
+
+ONNX Runtime のスレッドプールは呼び出し元のスレッドを含めて `cpu_num_threads` 本のスレッドを使います。
+`-sPTHREAD_POOL_SIZE=Module.pthreadPoolSize` により、`worker.js` が `createVoicevoxCore` に渡す `pthreadPoolSize`（`cpu_num_threads - 1`）個の Worker が起動時に用意されます。
+
+### 実行
+
+`--cross-origin-isolated` を付けてサーバーを起動します。
+
+```sh
+python3 example/wasm-experimental/serve.py --port 8000 --cross-origin-isolated
+```
+
+既定のスレッド数は `min(navigator.hardwareConcurrency, 4)` です。<http://127.0.0.1:8000/?threads=2> のようにクエリで指定することもできます。

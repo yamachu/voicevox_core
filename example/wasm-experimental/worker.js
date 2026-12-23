@@ -26,11 +26,32 @@ const fetchBytes = async (path) => {
   return new Uint8Array(await response.arrayBuffer());
 };
 
+/**
+ * 推論に使うスレッド数。
+ *
+ * スレッドを使うにはWorker間でメモリを共有する必要があり、ページが`crossOriginIsolated`
+ * (COOP/COEPヘッダーが付与されている)でなければならない。そうでなければ1スレッドで動かす。
+ */
+const cpuNumThreads = (() => {
+  if (!self.crossOriginIsolated) {
+    return 1;
+  }
+  const requested = Number(
+    new URL(import.meta.url).searchParams.get("threads"),
+  );
+  return requested > 0
+    ? requested
+    : Math.min(navigator.hardwareConcurrency ?? 1, 4);
+})();
+
 let core;
 
 const loadCore = () =>
   createVoicevoxCore({
     noInitialRun: true,
+    // `-sPTHREAD_POOL_SIZE=Module.pthreadPoolSize`で参照される。
+    // ONNX Runtimeのスレッドプールは呼び出し元を含めて`cpuNumThreads`本のスレッドを使う
+    pthreadPoolSize: cpuNumThreads - 1,
     locateFile: (path) => new URL(path, import.meta.url).href,
     printErr: (...values) => log(values.join(" ")),
     onAbort: (reason) =>
@@ -64,10 +85,12 @@ const initialize = async () => {
   );
   call(
     "voicevox_wasm_load_onnxruntime",
-    ["string"],
-    [`/${onnxruntimeFileName}`],
+    ["string", "number"],
+    [`/${onnxruntimeFileName}`, cpuNumThreads],
   );
-  log(`Loaded ${onnxruntimeFileName}`);
+  log(
+    `Loaded ${onnxruntimeFileName} (crossOriginIsolated: ${self.crossOriginIsolated}, cpuNumThreads: ${cpuNumThreads})`,
+  );
 
   core.FS.mkdir(`/${dictDirName}`);
   await Promise.all(
@@ -121,11 +144,13 @@ self.addEventListener("message", ({ data }) => {
   }
   try {
     const styleId = data.styleId ?? defaultStyleId;
+    const start = performance.now();
     const wav = synthesize(data.text, styleId);
+    const elapsed = Math.round(performance.now() - start);
     self.postMessage(
       {
         type: "success",
-        text: `Synthesized "${data.text}" (style ${styleId})`,
+        text: `Synthesized "${data.text}" (style ${styleId}) in ${elapsed} ms`,
         wavLength: wav.byteLength,
         wav: wav.buffer,
       },

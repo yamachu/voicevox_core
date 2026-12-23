@@ -58,7 +58,10 @@ impl Inner {
     }
 
     #[cfg(feature = "load-onnxruntime")]
-    fn get_or_try_init(filename: &std::ffi::OsStr) -> crate::Result<&'static Self> {
+    fn get_or_try_init(
+        filename: &std::ffi::OsStr,
+        env_options: EnvOptions,
+    ) -> crate::Result<&'static Self> {
         use anyhow::Context as _;
         use libloading::Library;
 
@@ -85,6 +88,7 @@ impl Inner {
                     TargetLibOnnxruntimeInfo { dll: &lib },
                     #[cfg(not(windows))]
                     TargetLibOnnxruntimeInfo { filename },
+                    env_options,
                 )?;
 
                 Ok(Self { env, _lib: lib })
@@ -115,6 +119,7 @@ impl Inner {
                     TargetLibOnnxruntimeInfo {
                         _marker: PhantomData,
                     },
+                    EnvOptions::default(),
                 )?;
 
                 Ok(Self { env })
@@ -129,9 +134,22 @@ impl Inner {
     }
 }
 
+/// `Environment`を作るときのオプション。
+#[derive(Clone, Copy, Debug, Default)]
+struct EnvOptions {
+    /// グローバルスレッドプールのスレッド数。
+    ///
+    /// pthreads有効のEmscripten版ONNX Runtimeでは、セッションごとのスレッドプールを使うことができず
+    /// (`SessionOptions::DEFAULT_USE_PER_SESSION_THREADS`が`false`であり、C APIから`true`にもできない)、
+    /// `Environment`のグローバルスレッドプールを使わなければならない。
+    #[cfg(target_os = "emscripten")]
+    cpu_num_threads: u16,
+}
+
 fn setup(
     api_base: &ort::sys::OrtApiBase,
     lib_info: TargetLibOnnxruntimeInfo<'_>,
+    #[cfg_attr(not(target_os = "emscripten"), expect(unused_variables))] env_options: EnvOptions,
 ) -> anyhow::Result<Environment> {
     const EXPECTED_MAJOR_VERSION: u64 = 1;
 
@@ -184,7 +202,16 @@ fn setup(
         warn!("`ort::set_api` already executed");
     }
 
-    Ok(ort::init().with_name(env!("CARGO_PKG_NAME")).build()?)
+    let builder = ort::init().with_name(env!("CARGO_PKG_NAME"));
+
+    #[cfg(target_os = "emscripten")]
+    let builder = builder.with_global_thread_pool(
+        ort::environment::GlobalThreadPoolOptions::default()
+            .with_intra_threads(env_options.cpu_num_threads.into())?
+            .with_inter_threads(1)?,
+    );
+
+    Ok(builder.build()?)
 }
 
 #[derive(Clone, Copy)]
@@ -768,13 +795,17 @@ pub(crate) mod blocking {
     #[derive(Debug)]
     pub struct LoadOnce {
         filename: std::ffi::OsString,
+        env_options: super::EnvOptions,
     }
 
     #[cfg(feature = "load-onnxruntime")]
     impl Default for LoadOnce {
         fn default() -> Self {
             let filename = Onnxruntime::LIB_RECOMMENDED_VERSIONED_FILENAME.into();
-            Self { filename }
+            Self {
+                filename,
+                env_options: Default::default(),
+            }
         }
     }
 
@@ -791,9 +822,25 @@ pub(crate) mod blocking {
             self
         }
 
+        /// 推論に使うスレッド数を指定する。
+        ///
+        /// Emscripten版のONNX Runtimeではセッションごとのスレッドプールを使えないため、
+        /// [`SynthesizerBuilder::cpu_num_threads`]ではなくこちらで全セッション共通のスレッド数を指定する。
+        /// デフォルトは`0`で、ONNX Runtimeが自動で決める。
+        ///
+        /// スレッドを使うにはページが`crossOriginIsolated`であり、Emscriptenのpthreadのプールに
+        /// `cpu_num_threads - 1`個以上のWorkerが用意されている必要がある。
+        ///
+        /// [`SynthesizerBuilder::cpu_num_threads`]: crate::blocking::synthesizer::Builder::cpu_num_threads
+        #[cfg(target_os = "emscripten")]
+        pub fn cpu_num_threads(mut self, cpu_num_threads: u16) -> Self {
+            self.env_options.cpu_num_threads = cpu_num_threads;
+            self
+        }
+
         /// 実行する。
         pub fn perform(self) -> crate::Result<&'static Onnxruntime> {
-            Inner::get_or_try_init(&self.filename).map(Onnxruntime::new)
+            Inner::get_or_try_init(&self.filename, self.env_options).map(Onnxruntime::new)
         }
     }
 }
@@ -956,6 +1003,16 @@ pub(crate) mod nonblocking {
         /// https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibraryexw
         pub fn filename(self, filename: impl Into<std::ffi::OsString>) -> Self {
             Self(self.0.filename(filename))
+        }
+
+        /// 推論に使うスレッド数を指定する。
+        ///
+        /// 詳細は[ブロッキング版]を参照。
+        ///
+        /// [ブロッキング版]: crate::blocking::onnxruntime::LoadOnce::cpu_num_threads
+        #[cfg(target_os = "emscripten")]
+        pub fn cpu_num_threads(self, cpu_num_threads: u16) -> Self {
+            Self(self.0.cpu_num_threads(cpu_num_threads))
         }
 
         /// 実行する。
